@@ -14,12 +14,12 @@ Agent 在同一台电脑上通过 CLI 或 MCP 上报工作。人打开主窗口�
 
 一个 Cargo workspace。`agenttodo-core` 管理任务校验、SQLite 迁移、事务、查询、排序和摘要。`agenttodo` 提供命令行及 `agenttodo mcp`，两者调用同一组核心操作。`agenttodo-desktop` 使用 GPUI 共用主窗口、详情、筛选、刷新和生命周期逻辑。平台差异限于数据目录、原生状态入口、窗口激活和打包。核心库与 CLI 不依赖 GUI，桌面退出后仍可上报。
 
-默认显示所有团队，按团队和项目分组。组内阻塞优先，其次进行中、待办，已完成和取消默认折叠。同状态按最近更新倒序，再按 ID 排序。可按团队、项目、Agent 和状态筛选。详情显示完整标题、负责人、最近说明、阻塞原因和最后更新时间。超时不推断失败。键盘可遍历任务、打开详情和清除筛选，状态同时给出文字与图标。
+默认按团队、项目、客户端、会话、Agent 分层展示，每层可筛选和折叠。会话显示短标识及开始时间，Agent 显示角色和短标识，同名仍可区分。组内阻塞优先，其次进行中、待办，已完成和取消默认折叠。同状态按最近更新倒序，再按 ID 排序。可按状态筛选。详情显示完整标题、负责人、最近说明、阻塞原因和最后更新时间。超时不推断失败。键盘可遍历任务、打开详情和清除筛选，状态同时给出文字与图标。
 
 ```text
 全部团队  /  全部项目  /  全部 Agent  /  全部状态
 进行中 2    阻塞 1                         最近刷新 10:42
-体验组 · 桌面端
+体验组 · 桌面端 · Claude Code · 会话 A12F
   阻塞     tester    验证安装包      等待签名      10:42
   进行中   builder   修复窗口恢复                  10:40
   进行中   writer    更新使用文档                  10:37
@@ -43,15 +43,15 @@ Agent 在同一台电脑上通过 CLI 或 MCP 上报工作。人打开主窗口�
 CLI 的 `create`、`update`、`get`、`list` 对应 MCP 的 `todo_create`、`todo_update`、`todo_get`、`todo_list`。提供 `--help`、可复制示例、MCP 工具描述与输入 schema。CLI 默认返回单个 JSON 对象，用户文本支持 `--stdin` 读取 JSON，避免敏感说明进入 shell 历史。MCP 通过 [官方 Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) 使用 stdio，客户端按需启动，标准输出仅发送协议，输入关闭后退出。配置示例使用占位路径。
 
 ```sh
-agenttodo create --team demo --project desktop --agent builder --key reopen-1 --title '验证窗口恢复' --status in_progress
+agenttodo create --team demo --project desktop --client codex --session run-1 --agent builder --key reopen-1 --title '验证窗口恢复' --status in_progress
 agenttodo update --id TASK_ID --revision 1 --status blocked --reason '等待测试环境'
 agenttodo get --id TASK_ID
 agenttodo list --team demo --status blocked
 ```
 
-- 创建要求 `team`、`project`、`agent`、`key` 和 `title`，可选 `status`、`note`、`reason`。默认 `pending`。生成 UUID、初始 `revision=1` 和 UTC 创建及更新时间。同团队、项目、Agent 内的 `key` 唯一。重复创建时原始请求相同则返回当前记录，不覆盖后续更新。内容不同返回 `conflict`。保存规范化初始请求用于判断重试。
+- 创建要求 `team`、`project`、`client`、`session`、`agent`、`key` 和 `title`，可选 `status`、`note`、`reason`。适配器能可靠提供的字段自动填充。默认 `pending`。生成 UUID、初始 `revision=1` 和 UTC 创建及更新时间。同团队、项目、客户端、会话和 Agent 内的 `key` 唯一。重复创建时原始请求相同则返回当前记录，不覆盖后续更新。内容不同返回 `conflict`。保存规范化初始请求用于判断重试。
 - 更新按 `id` 和 `revision` 原子匹配，只修改提供的标题、状态、说明和原因，成功后版本加一。版本过期返回 `conflict` 和当前版本，由调用方重新读取后决定。允许显式重开。状态限 `pending / in_progress / blocked / done / cancelled`。阻塞必须有非空原因，离开阻塞时清空原因。身份字段不可变，Agent 名仅用于归属，不作为权限凭据。
-- 查询按 ID 获取或按团队、项目、Agent、状态组合过滤。列表默认 50 条，最大 200 条，按更新时间倒序和 ID 稳定排序，返回下一页游标。桌面聚合全量数据，避免只统计一页。
+- 查询按 ID 获取或按团队、项目、客户端、会话、Agent、状态组合过滤。列表默认 50 条，最大 200 条，按更新时间倒序和 ID 稳定排序，返回下一页游标。桌面聚合全量数据，避免只统计一页。
 - 校验必填值去空白后非空，限制输入长度，拒绝未知字段和无效状态。两种入口使用同样的结构化结果和业务错误码 `invalid_input / not_found / conflict / busy / storage_error`。CLI 失败退出非零，MCP 业务错误标记 `isError`。仅 `busy` 建议退避重试。错误不回显数据库路径、原始输入或 SQL。
 
 ## 本地存储与刷新
@@ -68,6 +68,40 @@ agenttodo list --team demo --status blocked
 2. 首次集成建立 GitHub Actions 三系统矩阵，构建两个程序并运行共享测试、格式检查和 Clippy。验证并发建库、幂等重试、同版本竞争仅一次成功、繁忙恢复、重启持久化、CLI 与真实 MCP 子进程互通。CI 仅使用合成数据。
 3. 在 macOS 首先跑通打包后启动、两名 Agent 分别用 CLI 和 MCP 上报、筛选、阻塞与解除、关闭窗口后继续刷新、重新打开、退出后写入再启动。Windows 和 Linux 用各自交付包重复同一验收，另测上表平台特例和无入口退化。保留脱敏的环境、步骤、期望与实际结果。缺少图形会话标记待验，不能用编译成功替代。
 4. 使用功能分支、独立 PR、必需检查和合并前整体验证评审。首次上传前核对已有历史与许可证署名，提交使用非个人显示名和隐私邮箱，检查作者及提交者、提交说明、所有待推历史文件、构建产物及 CI 日志中的姓名、邮箱、绝对路径、凭据和本地数据。禁止提交真实数据库、会话、日志及私人配置。按用户确认，已有历史中仅涉及个人邮箱的记录可暂时保留。其他隐私风险解决前不推送，改写远端历史需单独授权。
+
+### 多 Agent 客户端接入（建议方案）
+
+Claude Code 和 OpenCode 一期必须自动同步原生待办。其他客户端统一使用本地 `agenttodo mcp`，无法运行 MCP 但允许执行本机命令时使用 CLI。所有路径共享 Rust 核心。安装说明按客户端分别给出注册、工具发现、规则放置、示例任务、诊断与移除步骤。使用本机可执行文件绝对路径和参数数组，不向仓库提交实际安装路径。不默认授予命令执行、全局自动批准或读取会话的权限。
+
+| 客户端 | 配置和验证重点 |
+| --- | --- |
+| Orca | 在 Orca 配置 MCP，逐个确认实际运行的 Agent 可发现并调用。若宿主未转发，明确记录差异，禁止重复注册同一工具 |
+| [Codex](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json) | `mcp_servers` 配置命令和参数，配套 AGENTS.md 示例 |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | 本地 stdio 注册，配套 CLAUDE.md 示例 |
+| [OpenCode](https://opencode.ai/docs/mcp-servers) | 本地 MCP 命令注册，配套项目规则示例 |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `settings.json` 的 `mcpServers`，配套 GEMINI.md 示例 |
+| [VS Code Copilot](https://code.visualstudio.com/docs/copilot/customization/mcp-servers) | MCP 本地进程配置，验证工具选择和权限 |
+
+### 自动同步与通用上报
+
+- 一次启用后，原生清单变动直接经本地适配器传给 `agenttodo sync --stdin`。无需模型记得调用 MCP。单向镜像，原生任务由来源控制，MCP 可查询，禁止直接改写镜像。安装时按客户端与会话选择写入来源，启用镜像的清单禁用重复代报。严禁扫描私有会话文件或保存原始事件。仅提取任务、归属、状态和版本所需字段。
+- [Claude Code Hooks](https://code.claude.com/docs/en/hooks) 优先验证成功的 `PostToolUse` 对 TaskCreate、TaskUpdate 和 TodoWrite 的覆盖，提取 session_id、agent_id 和工具结果。共享任务列表使用稳定的列表标识和任务 ID，保留创建会话、当前负责人、最后操作人，换人不复制任务。无法判断负责人时显示未分配，不能默认把操作人当负责人。
+- [OpenCode 插件](https://opencode.ai/docs/build/plugins) 按安装版本验证公开的清单变更或成功工具事件。V1 的 `todo.updated` 不能假设在 V2 存在。分别验证本机 OpenCode 和 Orca 内实际运行的版本。没有可用事件时验证公开的会话清单读取接口。缺少可靠自动路径时标注该版本未通过，不能用提示词代替。
+- 独立任务按团队、项目、客户端、会话、Agent、来源任务 ID 隔离。共享清单按团队、项目、客户端、来源列表 ID 和任务 ID 唯一，关联参与会话。只接受稳定标识，不用标题或路径推断身份。无任务 ID 时原子替换对应作用域的完整快照，允许同名重复项。重复事件幂等，旧版本不得回退状态。缺少顺序信息时串行读取最新快照，无法确认时标记待核对。明确删除或完整快照移除的项退出当前统计，部分事件缺项不能推断删除。重连后按来源可用能力补齐，无法恢复时显示同步缺口。
+- 其他客户端配置一次规则，规划、开始、受阻、恢复和结束时调用 MCP 或 CLI。宿主无法提供会话标识时由协调者生成会话 UUID，分配唯一 Agent 标识及任务编号，重试沿用。仅提交简短摘要，禁止复制提示词、密钥、原始日志和本机路径。上报异常提示未同步项。
+- Claude Code 和 OpenCode 分别用真实客户端验证两个并发会话、同名 Agent、同名任务、一会话多 Agent、改名、完成、删除、重放、重启和断线恢复。校验桌面与来源清单逐组一致，明确测试关闭主动 MCP 上报后仍自动同步。对其他客户端分别记录文档核对、工具发现与实际任务结果。
+
+### 身份和转交（评审补充）
+
+先用本机 Claude Code 2.1.311、OpenCode 2.5.1 和 Orca 实际运行版本验证身份与事件覆盖。缺少会话标识时拒绝合并并提示同步缺口。只有会话标识时显示会话级“归属未知”，不得合并无法区分的多份清单，不能算通过多 Agent 验收。明确的共享任务无人认领时显示“未分配”。
+
+手动上报的身份不可变。镜像的来源标识、创建会话不可变，当前负责人和所属会话可由原生转交事件更新。桌面按当前负责人所在会话归组，未分配或当前会话未知时回到创建会话并标明原因。参与会话只作详情和关联查询，汇总始终按唯一任务计数一次。
+
+### Orca 真实接入（必验）
+
+分别使用独立会话验证两条路径。原生镜像组仅通过 MCP 查询，验证自动同步。主动上报组使用未启用镜像的会话，要求实际 MCP 写入。任一组预期任务漏报、重复或串项均阻断验收。
+
+在 macOS 将交付包中安装的 `agenttodo mcp` 注册到 Orca，保留其他 MCP 配置。确认新会话可发现工具。在 Orca 中运行两名 Agent 协作的合成任务，核对实际工具调用、任务归属和状态变化。覆盖新增、开始、阻塞、解除、完成，以及关闭主窗口后继续上报。对照 Orca 会话、桌面列表、菜单栏计数和 CLI 查询，检查无遗漏、重复或串项。重启后确认数据保留。独立评审脱敏验收记录。仅列出 MCP 配置或直接调用子进程不足以通过。另跑一次不提 AgentTodo 或工具名称的普通任务，核对预期清单与实际记录，记录漏报。CLI 补报不能算作 Orca MCP 验收通过。
 
 ### 独立设计评审后的建议验收条件
 
